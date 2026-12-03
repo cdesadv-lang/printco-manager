@@ -6,7 +6,7 @@
 *{box-sizing:border-box}body{margin:0;font-family:Tahoma,Arial,sans-serif;background:#f3f4f6;color:#111}
 header{background:#1e3a8a;color:#fff;padding:10px 14px;display:flex;justify-content:space-between;align-items:center;position:sticky;top:0;z-index:5}
 nav{display:flex;gap:4px;overflow-x:auto;background:#fff;padding:6px;border-bottom:1px solid #ddd;position:sticky;top:46px;z-index:4}
-nav button{flex:0 0 auto;border:0;background:#eef;padding:8px 12px;border-radius:8px;font-size:14px}
+nav button{flex:0 0 auto;width:auto;margin:0;border:0;background:#eef;padding:8px 12px;border-radius:8px;font-size:14px}
 nav button.on{background:#1e3a8a;color:#fff}
 main{padding:12px;max-width:900px;margin:auto}
 .card{background:#fff;border-radius:10px;padding:12px;margin-bottom:10px;box-shadow:0 1px 3px #0002}
@@ -32,7 +32,7 @@ const STATUS={new:'جديد',design:'تصميم',print:'طباعة',finish:'تش
 const ROLES={owner:'مالك',designer:'مصمم',cashier:'كاشير'};
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const num=v=>Number(v)||0;const money=v=>num(v).toLocaleString('ar-EG',{maximumFractionDigits:2});
+const num=v=>Number(v)||0;const money=v=>num(v).toLocaleString('en-US',{maximumFractionDigits:2});
 const today=()=>new Date().toISOString().slice(0,10);
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,6);
 
