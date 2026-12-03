@@ -37,7 +37,7 @@ const today=()=>new Date().toISOString().slice(0,10);
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,6);
 
 /* ---------- طبقة البيانات: محلي (تجريبي) أو Firestore ---------- */
-const COLS=['customers','jobs','payments','expenses','stock','users'];
+const COLS=['customers','jobs','payments','expenses','stock','users','meta'];
 const store={}; COLS.forEach(c=>store[c]=[]);
 let backend, me=null, tab='dash', listeners=[];
 function emit(){render()}
@@ -86,7 +86,7 @@ const can=a=>({owner:1,cashier:a!='reports'&&a!='users'&&a!='expenses'?1:0,desig
 /* ---------- واجهة ---------- */
 function render(){
   if(!me){return}
-  const tabs=[['dash','الرئيسية'],['jobs','الطلبات'],['customers','العملاء'],['payments','المدفوعات'],['stock','المخزون'],['expenses','المصروفات'],['reports','التقارير'],['users','الموظفين'],['backup','نسخة احتياطية']].filter(t=>t[0]=='backup'?me.role=='owner':can(t[0]));
+  const tabs=[['dash','الرئيسية'],['jobs','الطلبات'],['customers','العملاء'],['payments','المدفوعات'],['stock','المخزون'],['expenses','المصروفات'],['reports','التقارير'],['users','الموظفين'],['settings','إعدادات الفاتورة'],['backup','نسخة احتياطية']].filter(t=>(t[0]=='backup'||t[0]=='settings')?me.role=='owner':can(t[0]));
   if(!tabs.find(t=>t[0]==tab))tab='dash';
   $('#app').innerHTML=`<header><b>🖨️ إدارة المطبعة</b><span class="sm" style="color:#fff">${esc(me.name)} (${ROLES[me.role]}) <button class="s" onclick="logout()" style="width:auto;margin:0">خروج</button></span></header>
   <nav class="noprint">${tabs.map(t=>`<button class="${t[0]==tab?'on':''}" onclick="go('${t[0]}')">${t[1]}</button>`).join('')}</nav>
@@ -144,6 +144,15 @@ reports(){
   <div class="card"><h3>العملاء المدينون</h3>${store.customers.filter(c=>custBal(c)>0).map(c=>`<div>${esc(c.name)} ${esc(c.phone||'')}: <b class="neg">${money(custBal(c))}</b></div>`).join('')||'<p class="sm">لا يوجد</p>'}</div>`},
 users(){return `<button class="p" onclick="userForm()">+ موظف</button>`+store.users.map(u=>`<div class="card"><b>${esc(u.name)}</b> <span class="tag">${ROLES[u.role]}</span> <span class="sm">${esc(u.username||'')}</span>
   ${u.id!=me.id?`<button class="s d" onclick="delUser('${u.id}')">حذف</button>`:''}</div>`).join('')},
+settings(){const st=SET();return `<div class="card"><h3>بيانات الشركة (تظهر على الفاتورة)</h3>
+  <input id="sn" placeholder="اسم الشركة" value="${esc(st.name)}"><input id="ssl" placeholder="الشعار / النشاط (سطر تحت الاسم)" value="${esc(st.tagline)}">
+  <input id="sp" placeholder="أرقام الهاتف" value="${esc(st.phone)}"><input id="sa" placeholder="العنوان" value="${esc(st.address)}">
+  <input id="se" placeholder="بريد / موقع (اختياري)" value="${esc(st.email)}"><input id="st" placeholder="رقم السجل التجاري / الضريبي (اختياري)" value="${esc(st.taxNo)}">
+  <textarea id="sf" rows="2" placeholder="ملاحظات أسفل الفاتورة (شروط، حسابات تحويل ...)">${esc(st.note)}</textarea>
+  <textarea id="sk" rows="1" placeholder="عبارة الشكر">${esc(st.thanks)}</textarea>
+  <div>الشعار: ${st.logo?'<img src="'+st.logo+'" style="max-height:60px;vertical-align:middle">':'<span class="sm">لا يوجد</span>'}</div>
+  <input type="file" accept="image/*" onchange="pickLogo(this)"><button class="s" onclick="clearLogo()">إزالة الشعار</button>
+  <button class="p" onclick="saveSet()">حفظ</button><button onclick="invoice('${(store.jobs[0]||{}).id||''}')">معاينة فاتورة (أول طلب)</button></div>`},
 backup(){return `<div class="card"><button class="p" onclick="doBackup()">تنزيل نسخة احتياطية (JSON)</button><p class="sm">اعمل نسخة آخر كل يوم.</p></div>`}
 };
 let jobSearch='';
@@ -187,8 +196,41 @@ window.jobView=id=>{const j=store.jobs.find(x=>x.id==id);const ps=store.payments
 window.setStatus=async(id,s)=>{const j=store.jobs.find(x=>x.id==id);await put('jobs',{...j,status:s});jobView(id)};
 window.addPay=async id=>{const a=num(val('pa'));if(a<=0)return alert('اكتب المبلغ');await put('payments',{jobId:id,amount:a,date:today(),method:val('pm'),by:me.name});jobView(id)};
 window.delJob=async id=>{if(!confirm('حذف الطلب ومدفوعاته؟'))return;for(const p of store.payments.filter(p=>p.jobId==id))await del('payments',p.id);await del('jobs',id);closeM()};
-window.invoice=id=>{const j=store.jobs.find(x=>x.id==id);const w=window.open('','_blank');
-  w.document.write(`<html dir="rtl" lang="ar"><meta charset="utf-8"><body style="font-family:Tahoma;max-width:600px;margin:auto;padding:20px"><h2>فاتورة #${j.no}</h2><p>التاريخ: ${j.date}<br>العميل: ${esc(custName(j.customerId))}</p><table border="1" cellpadding="6" style="border-collapse:collapse;width:100%"><tr><th>البيان</th><th>الكمية</th><th>السعر</th><th>الإجمالي</th></tr><tr><td>${esc(j.type)} - ${esc(j.title)}</td><td>${j.qty}</td><td>${money(j.unitPrice)}</td><td>${money(j.price)}</td></tr></table><p>المدفوع: ${money(jobPaid(j))}<br><b>المتبقي: ${money(jobBal(j))}</b></p><script>print()<\/script></body></html>`);w.document.close()};
+
+/* ---------- إعدادات الفاتورة ---------- */
+const SET=()=>({name:'اسم الشركة',tagline:'طباعة · دعاية · إعلان',phone:'',address:'',email:'',taxNo:'',note:'',thanks:'شكراً لتعاملكم معنا',logo:'',...(store.meta.find(m=>m.id=='settings')||{})});
+window.saveSet=async()=>{const o=SET();await put('meta',{...o,id:'settings',name:val('sn'),tagline:val('ssl'),phone:val('sp'),address:val('sa'),email:val('se'),taxNo:val('st'),note:val('sf'),thanks:val('sk')});alert('تم الحفظ')};
+window.clearLogo=async()=>{await put('meta',{...SET(),id:'settings',logo:''})};
+window.pickLogo=inp=>{const f=inp.files[0];if(!f)return;const r=new FileReader();r.onload=()=>{const im=new Image();im.onload=async()=>{const k=Math.min(1,320/Math.max(im.width,im.height));const c=document.createElement('canvas');c.width=Math.round(im.width*k);c.height=Math.round(im.height*k);c.getContext('2d').drawImage(im,0,0,c.width,c.height);await put('meta',{...SET(),id:'settings',logo:c.toDataURL('image/png')})};im.src=r.result};r.readAsDataURL(f)};
+const fmtD=d=>{if(!d)return '';const [y,m,dd]=d.split('-');return dd+'/'+m+'/'+y};
+window.invoiceHTML=j=>{const st=SET(),c=store.customers.find(x=>x.id==j.customerId)||{};const ps=store.payments.filter(p=>p.jobId==j.id).sort((a,b)=>(a.date||'').localeCompare(b.date||''));
+  const no='INV-'+String(j.no).padStart(5,'0');const stl={new:'جديد',design:'تصميم',print:'طباعة',finish:'تشطيب',ready:'جاهز',done:'تم التسليم'};
+  const unit=num(j.unitPrice)||(num(j.qty)?num(j.price)/num(j.qty):num(j.price));const bal=jobBal(j);
+  return `<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="utf-8"><title>${no}</title><style>
+  @page{size:A4;margin:12mm}*{box-sizing:border-box}body{font-family:Tahoma,Arial,sans-serif;color:#111;margin:0;font-size:13px;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  .pg{max-width:190mm;margin:auto;padding:0}.bar{background:#1e3a8a;height:8px}
+  .hd{display:flex;justify-content:space-between;align-items:center;padding:14px 0;border-bottom:2px solid #1e3a8a}
+  .co{display:flex;gap:12px;align-items:center}.co img{max-height:70px;max-width:120px}.co h1{margin:0;font-size:22px;color:#1e3a8a}.co div{font-size:12px;color:#444;line-height:1.6}
+  .ti{text-align:left}.ti h2{margin:0;font-size:26px;color:#1e3a8a}.ti div{font-size:12px;line-height:1.7}
+  .meta{display:flex;gap:12px;margin:14px 0}.box{flex:1;border:1px solid #cbd5e1;border-radius:6px;padding:8px 10px}.box b{display:block;color:#1e3a8a;margin-bottom:3px;font-size:12px}
+  table{width:100%;border-collapse:collapse;margin-top:6px}th{background:#1e3a8a;color:#fff;padding:7px;text-align:right;font-size:12px}td{padding:8px 7px;border-bottom:1px solid #e2e8f0;vertical-align:top}
+  .num{text-align:left;white-space:nowrap}.tot{margin:12px 0 0 auto;width:60%;border:1px solid #cbd5e1;border-radius:6px}.tot div{display:flex;justify-content:space-between;padding:6px 10px;border-bottom:1px solid #eef2f7}
+  .tot .g{background:#eef2ff;font-weight:bold;font-size:15px;border:0}.paid{color:#15803d}.due{color:#b91c1c}
+  .sig{display:flex;gap:16px;margin-top:34px}.sig div{flex:1;border-top:1px solid #64748b;padding-top:6px;text-align:center;color:#475569;font-size:12px;height:70px}
+  .nt{margin-top:14px;font-size:11.5px;color:#475569;white-space:pre-line}.ft{margin-top:16px;text-align:center;border-top:2px solid #1e3a8a;padding-top:8px;color:#1e3a8a;font-weight:bold}
+  .pb{position:fixed;top:8px;left:8px}.pb button{font:inherit;padding:8px 14px;background:#1e3a8a;color:#fff;border:0;border-radius:6px}@media print{.pb{display:none}}
+  </style></head><body><div class="pb"><button onclick="print()">طباعة / حفظ PDF</button></div><div class="pg"><div class="bar"></div>
+  <div class="hd"><div class="co">${st.logo?`<img src="${st.logo}">`:''}<div><h1>${esc(st.name)}</h1><div>${esc(st.tagline)}</div><div>${[st.phone&&'☎ '+esc(st.phone),st.address&&esc(st.address),st.email&&esc(st.email),st.taxNo&&'س.ت/ض: '+esc(st.taxNo)].filter(Boolean).join(' · ')}</div></div></div>
+  <div class="ti"><h2>فاتورة</h2><div>رقم: <b>${no}</b><br>التاريخ: ${fmtD(j.date)}${j.due?'<br>موعد التسليم: '+fmtD(j.due):''}</div></div></div>
+  <div class="meta"><div class="box"><b>العميل</b>${esc(c.name||'')}<br>${esc(c.phone||'')}<br>${esc(c.note||'')}</div><div class="box"><b>حالة الطلب</b>${stl[j.status]||''}<br>طلب رقم ${j.no}</div></div>
+  <table><tr><th style="width:5%">#</th><th>البيان</th><th style="width:10%">الكمية</th><th style="width:15%">سعر الوحدة</th><th style="width:16%">الإجمالي</th></tr>
+  <tr><td>1</td><td><b>${esc(j.type)}</b><br>${esc(j.title)}</td><td class="num">${num(j.qty)}</td><td class="num">${money(unit)}</td><td class="num">${money(j.price)}</td></tr></table>
+  <div class="tot"><div><span>إجمالي الفاتورة</span><span>${money(j.price)}</span></div><div class="paid"><span>المدفوع</span><span>${money(jobPaid(j))}</span></div><div class="g ${bal>0?'due':'paid'}"><span>${bal>0?'المتبقي':'الحساب مسدد'}</span><span>${money(Math.max(0,bal))}</span></div></div>
+  ${ps.length?`<table style="width:60%;margin-top:12px"><tr><th>تاريخ الدفعة</th><th>الطريقة</th><th>المبلغ</th></tr>${ps.map(p=>`<tr><td>${fmtD(p.date)}</td><td>${esc(p.method||'')}</td><td class="num">${money(p.amount)}</td></tr>`).join('')}</table>`:''}
+  ${st.note?`<div class="nt">${esc(st.note)}</div>`:''}
+  <div class="sig"><div>توقيع المستلم</div><div>توقيع المسؤول</div><div>الختم</div></div>
+  <div class="ft">${esc(st.thanks)}</div></div></body></html>`};
+window.invoice=id=>{const j=store.jobs.find(x=>x.id==id);if(!j)return alert('لا يوجد طلب');const w=window.open('','_blank');if(!w)return alert('اسمح بالنوافذ المنبثقة');w.document.write(invoiceHTML(j));w.document.close()};
 window.custStatement=id=>{const c=store.customers.find(x=>x.id==id);const js=store.jobs.filter(j=>j.customerId==id);
   modal(`<h3>كشف حساب ${esc(c.name)}</h3><table><tr><th>#</th><th>الطلب</th><th>الإجمالي</th><th>متبقي</th></tr>${js.map(j=>`<tr><td>${j.no}</td><td>${esc(j.title)}</td><td>${money(j.price)}</td><td>${money(jobBal(j))}</td></tr>`).join('')}</table><b>المستحق: ${money(custBal(c))}</b>`)};
 window.stockForm=id=>{const s=store.stock.find(x=>x.id==id)||{};modal(`<h3>صنف مخزون</h3><input id="sn" placeholder="الاسم (ورق A4 / فينيل ...)" value="${esc(s.name)}"><input id="su" placeholder="الوحدة (رزمة، متر، لتر)" value="${esc(s.unit)}"><input id="sq" type="number" placeholder="الكمية" value="${s.qty||0}"><input id="sm" type="number" placeholder="حد أدنى للتنبيه" value="${s.min||0}"><button class="p" onclick="saveStock('${id||''}')">حفظ</button>`)};
