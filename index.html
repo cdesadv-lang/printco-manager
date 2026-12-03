@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>إدارة المطبعة</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:Tahoma,Arial,sans-serif;background:#f3f4f6;color:#111}
+header{background:#1e3a8a;color:#fff;padding:10px 14px;display:flex;justify-content:space-between;align-items:center;position:sticky;top:0;z-index:5}
+nav{display:flex;gap:4px;overflow-x:auto;background:#fff;padding:6px;border-bottom:1px solid #ddd;position:sticky;top:46px;z-index:4}
+nav button{flex:0 0 auto;border:0;background:#eef;padding:8px 12px;border-radius:8px;font-size:14px}
+nav button.on{background:#1e3a8a;color:#fff}
+main{padding:12px;max-width:900px;margin:auto}
+.card{background:#fff;border-radius:10px;padding:12px;margin-bottom:10px;box-shadow:0 1px 3px #0002}
+input,select,textarea,button{font:inherit;padding:8px;border:1px solid #bbb;border-radius:8px;width:100%;margin:3px 0}
+button.p{background:#1e3a8a;color:#fff;border:0}button.d{background:#b91c1c;color:#fff;border:0}button.s{width:auto;padding:5px 10px}
+.row{display:flex;gap:8px;flex-wrap:wrap}.row>*{flex:1 1 140px}
+.k{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px}.k div{background:#fff;border-radius:10px;padding:10px;text-align:center}.k b{display:block;font-size:20px;color:#1e3a8a}
+.tag{display:inline-block;padding:2px 8px;border-radius:10px;font-size:12px;background:#e5e7eb}
+.st-new{background:#fde68a}.st-design{background:#bfdbfe}.st-print{background:#ddd6fe}.st-finish{background:#fbcfe8}.st-ready{background:#bbf7d0}.st-done{background:#d1d5db}
+.neg{color:#b91c1c}.pos{color:#15803d}.sm{font-size:12px;color:#555}
+table{width:100%;border-collapse:collapse}td,th{padding:5px;border-bottom:1px solid #eee;text-align:right;font-size:14px}
+#login{max-width:340px;margin:60px auto}
+@media print{header,nav,.noprint{display:none!important}body{background:#fff}.card{box-shadow:none}}
+</style></head><body>
+<div id="app"></div>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js" onerror="window.NOFB=1"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js" onerror="window.NOFB=1"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js" onerror="window.NOFB=1"></script>
+<script>
+const FIREBASE_CONFIG = {apiKey:"AIzaSyAPsecZJv17uv0KZ4N6_iwqIoGv1TYtsd0",authDomain:"printco-manager.firebaseapp.com",projectId:"printco-manager",storageBucket:"printco-manager.firebasestorage.app",messagingSenderId:"324860762876",appId:"1:324860762876:web:99823f1b3bf04a9ebbd579"};
+const VERSION='1';
+const STATUS={new:'جديد',design:'تصميم',print:'طباعة',finish:'تشطيب',ready:'جاهز للتسليم',done:'تم التسليم'};
+const ROLES={owner:'مالك',designer:'مصمم',cashier:'كاشير'};
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const num=v=>Number(v)||0;const money=v=>num(v).toLocaleString('ar-EG',{maximumFractionDigits:2});
+const today=()=>new Date().toISOString().slice(0,10);
+const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,6);
+
+/* ---------- طبقة البيانات: محلي (تجريبي) أو Firestore ---------- */
+const COLS=['customers','jobs','payments','expenses','stock','users'];
+const store={}; COLS.forEach(c=>store[c]=[]);
+let backend, me=null, tab='dash', listeners=[];
+function emit(){render()}
+const Local={
+  name:'local',
+  init(){COLS.forEach(c=>store[c]=JSON.parse(localStorage.getItem('pc_'+c)||'[]'));},
+  save(c){localStorage.setItem('pc_'+c,JSON.stringify(store[c]));},
+  async put(c,o){o.id=o.id||uid();const i=store[c].findIndex(x=>x.id==o.id);if(i<0)store[c].push(o);else store[c][i]=o;this.save(c);emit();return o},
+  async del(c,id){store[c]=store[c].filter(x=>x.id!=id);this.save(c);emit()},
+  async login(u,p){const us=store.users;if(!us.length){const o={id:uid(),username:u,password:p,name:u,role:'owner'};await this.put('users',o);return o}
+    const x=us.find(x=>x.username==u&&x.password==p);if(!x)throw new Error('بيانات الدخول غير صحيحة');return x},
+  logout(){}
+};
+const Cloud={
+  name:'cloud',
+  init(){firebase.initializeApp(FIREBASE_CONFIG);this.auth=firebase.auth();this.fs=firebase.firestore();
+    this.fs.enablePersistence({synchronizeTabs:true}).catch(()=>{});},
+  watch(){if(this.on)return;this.on=1;const cols=me.role=='owner'?COLS:COLS.filter(c=>c!='expenses');
+    cols.forEach(c=>{this.fs.collection(c).onSnapshot(s=>{store[c]=s.docs.map(d=>({...d.data(),id:d.id}));emit()},e=>console.warn(c,e.code))})},
+  async put(c,o){const id=o.id||uid();const d={...o};delete d.id;
+    this.fs.collection(c).doc(id).set(d).catch(e=>alert('تعذر الحفظ: '+e.code));
+    const i=store[c].findIndex(x=>x.id==id);const n={...o,id};if(i<0)store[c].push(n);else store[c][i]=n;emit();return n},
+  async del(c,id){this.fs.collection(c).doc(id).delete().catch(e=>alert('تعذر الحذف: '+e.code));store[c]=store[c].filter(x=>x.id!=id);emit()},
+  email(u){return (u.includes('@')?u:u+'@printco.app').toLowerCase()},
+  async profile(user){const d=await this.fs.collection('users').doc(user.uid).get();if(!d.exists)throw new Error('الحساب غير مفعّل');return {...d.data(),id:user.uid}},
+  async login(u,p){try{const cr=await this.auth.signInWithEmailAndPassword(this.email(u),p);return await this.profile(cr.user)}
+    catch(e){if(e.code&&e.code.startsWith('auth/'))throw new Error('بيانات الدخول غير صحيحة');throw e}},
+  async setup(u,p,name){const cr=await this.auth.createUserWithEmailAndPassword(this.email(u),p);
+    const b=this.fs.batch();b.set(this.fs.collection('users').doc(cr.user.uid),{name:name||u,username:u,role:'owner'});b.set(this.fs.collection('meta').doc('owner'),{uid:cr.user.uid});await b.commit();return await this.profile(cr.user)},
+  async addStaff(u,p,name,role){const app2=firebase.apps.find(a=>a.name=='sec')||firebase.initializeApp(FIREBASE_CONFIG,'sec');
+    const a2=app2.auth();const cr=await a2.createUserWithEmailAndPassword(this.email(u),p);const uidn=cr.user.uid;await a2.signOut();
+    await this.fs.collection('users').doc(uidn).set({name:name||u,username:u,role});},
+  logout(){this.on=0;this.auth.signOut()}
+};
+const put=(c,o)=>backend.put(c,o), del=(c,id)=>backend.del(c,id);
+
+/* ---------- حسابات ---------- */
+const jobTotal=j=>num(j.price);
+const jobPaid=j=>store.payments.filter(p=>p.jobId==j.id).reduce((a,p)=>a+num(p.amount),0);
+const jobBal=j=>jobTotal(j)-jobPaid(j);
+const jobCost=j=>num(j.matCost)+num(j.laborCost)+num(j.otherCost);
+const jobProfit=j=>jobTotal(j)-jobCost(j);
+const custBal=c=>store.jobs.filter(j=>j.customerId==c.id).reduce((a,j)=>a+jobBal(j),0);
+const can=a=>({owner:1,cashier:a!='reports'&&a!='users'&&a!='expenses'?1:0,designer:['jobs','customers','dash'].includes(a)?1:0}[me.role]);
+
+/* ---------- واجهة ---------- */
+function render(){
+  if(!me){return}
+  const tabs=[['dash','الرئيسية'],['jobs','الطلبات'],['customers','العملاء'],['payments','المدفوعات'],['stock','المخزون'],['expenses','المصروفات'],['reports','التقارير'],['users','الموظفين'],['backup','نسخة احتياطية']].filter(t=>t[0]=='backup'?me.role=='owner':can(t[0]));
+  if(!tabs.find(t=>t[0]==tab))tab='dash';
+  $('#app').innerHTML=`<header><b>🖨️ إدارة المطبعة</b><span class="sm" style="color:#fff">${esc(me.name)} (${ROLES[me.role]}) <button class="s" onclick="logout()" style="width:auto;margin:0">خروج</button></span></header>
+  <nav class="noprint">${tabs.map(t=>`<button class="${t[0]==tab?'on':''}" onclick="go('${t[0]}')">${t[1]}</button>`).join('')}</nav>
+  <main>${views[tab]()}</main>`;
+}
+window.go=t=>{tab=t;render();scrollTo(0,0)};
+window.logout=()=>{backend.logout();me=null;showLogin()};
+function showLogin(msg){
+  $('#app').innerHTML=`<div id="login" class="card"><h2>🖨️ إدارة المطبعة</h2>
+  ${backend.name=='local'?'<p class="sm">وضع تجريبي محلي على هذا الجهاز. أول دخول ينشئ حساب المالك.</p>':''}
+  <input id="lu" placeholder="اسم المستخدم" autocapitalize="off"><input id="lp" type="password" placeholder="كلمة السر">
+  <button class="p" onclick="doLogin()">دخول</button>${backend.name=='cloud'?'<a href="#" class="sm" onclick="doSetup();return false">أول تشغيل؟ إنشاء حساب المالك</a>':''}<div class="neg">${esc(msg||'')}</div></div>`;
+}
+window.doSetup=async()=>{try{if(!confirm('إنشاء حساب المالك بالاسم وكلمة السر المكتوبين؟ (مرة واحدة فقط)'))return;me=await backend.setup($('#lu').value.trim(),$('#lp').value,$('#lu').value.trim());backend.watch();render()}catch(e){showLogin('تعذر الإنشاء: '+(e.code||e.message))}};
+window.doLogin=async()=>{try{me=await backend.login($('#lu').value.trim(),$('#lp').value);if(backend.watch)backend.watch();render()}catch(e){showLogin(e.message||'خطأ')}};
+function autoLogin(){if(backend.name!='cloud')return;backend.auth.onAuthStateChanged(async u=>{if(u&&!me){try{me=await backend.profile(u);backend.watch();render()}catch(e){}}})}
+const badge=s=>`<span class="tag st-${s}">${STATUS[s]}</span>`;
+const custName=id=>(store.customers.find(c=>c.id==id)||{}).name||'—';
+const views={
+dash(){
+  const t=today(),pay=store.payments.filter(p=>p.date==t).reduce((a,p)=>a+num(p.amount),0);
+  const exp=store.expenses.filter(e=>e.date==t).reduce((a,e)=>a+num(e.amount),0);
+  const open=store.jobs.filter(j=>j.status!='done');
+  const late=open.filter(j=>j.due&&j.due<t);
+  const owed=store.jobs.reduce((a,j)=>a+Math.max(0,jobBal(j)),0);
+  const low=store.stock.filter(s=>num(s.qty)<=num(s.min));
+  return `<div class="k"><div><b>${money(pay)}</b>تحصيل اليوم</div>${me.role=='owner'?`<div><b>${money(exp)}</b>مصروف اليوم</div>`:''}<div><b>${open.length}</b>طلبات مفتوحة</div><div><b class="${late.length?'neg':''}">${late.length}</b>متأخرة</div><div><b>${money(owed)}</b>مستحق عند العملاء</div></div>
+  <div class="card"><h3>طلبات مفتوحة</h3>${open.sort((a,b)=>(a.due||'9').localeCompare(b.due||'9')).map(j=>jobRow(j)).join('')||'<p class="sm">لا يوجد</p>'}</div>
+  ${low.length?`<div class="card"><h3>مخزون منخفض</h3>${low.map(s=>`<div>${esc(s.name)}: <b class="neg">${s.qty}</b> ${esc(s.unit||'')}</div>`).join('')}</div>`:''}`;
+},
+jobs(){return `<button class="p" onclick="jobForm()">+ طلب جديد</button>
+  <input placeholder="بحث (رقم / عميل / وصف)" oninput="jobSearch=this.value;document.getElementById('jl').innerHTML=jobList()" value="${esc(window.jobSearch||'')}">
+  <div id="jl">${jobList()}</div>`},
+customers(){return `<button class="p" onclick="custForm()">+ عميل جديد</button>`+store.customers.map(c=>`<div class="card"><b>${esc(c.name)}</b> <span class="sm">${esc(c.phone||'')}</span>
+  <div>المستحق: <b class="${custBal(c)>0?'neg':''}">${money(custBal(c))}</b> · طلبات: ${store.jobs.filter(j=>j.customerId==c.id).length}</div>
+  <button class="s" onclick="custForm('${c.id}')">تعديل</button> <button class="s" onclick="custStatement('${c.id}')">كشف حساب</button></div>`).join('')},
+payments(){
+  const ps=[...store.payments].sort((a,b)=>(b.date||'').localeCompare(a.date||''));
+  return `<div class="card"><table><tr><th>التاريخ</th><th>الطلب</th><th>المبلغ</th><th>الطريقة</th></tr>${ps.map(p=>{const j=store.jobs.find(j=>j.id==p.jobId)||{};return `<tr><td>${p.date}</td><td>#${j.no||'?'} ${esc(custName(j.customerId))}</td><td>${money(p.amount)}</td><td>${esc(p.method||'')}</td></tr>`}).join('')}</table></div>`},
+stock(){return `<button class="p" onclick="stockForm()">+ صنف</button>`+store.stock.map(s=>`<div class="card"><b>${esc(s.name)}</b> <span class="${num(s.qty)<=num(s.min)?'neg':''}">${s.qty} ${esc(s.unit||'')}</span> <span class="sm">حد أدنى ${s.min||0}</span><br>
+  <button class="s" onclick="stockAdj('${s.id}',1)">+ توريد</button> <button class="s" onclick="stockAdj('${s.id}',-1)">- صرف</button> <button class="s" onclick="stockForm('${s.id}')">تعديل</button></div>`).join('')},
+expenses(){const es=[...store.expenses].sort((a,b)=>(b.date||'').localeCompare(a.date||''));
+  return `<button class="p" onclick="expForm()">+ مصروف</button><div class="card"><table><tr><th>التاريخ</th><th>البند</th><th>المبلغ</th><th></th></tr>${es.map(e=>`<tr><td>${e.date}</td><td>${esc(e.cat)} ${esc(e.note||'')}</td><td>${money(e.amount)}</td><td><button class="s d" onclick="delExp('${e.id}')">حذف</button></td></tr>`).join('')}</table></div>`},
+reports(){
+  const from=window.rf||today().slice(0,8)+'01',to=window.rt||today();
+  const inr=d=>d>=from&&d<=to;
+  const rev=store.payments.filter(p=>inr(p.date)).reduce((a,p)=>a+num(p.amount),0);
+  const exp=store.expenses.filter(e=>inr(e.date)).reduce((a,e)=>a+num(e.amount),0);
+  const js=store.jobs.filter(j=>inr(j.date||''));
+  const sales=js.reduce((a,j)=>a+jobTotal(j),0),prof=js.reduce((a,j)=>a+jobProfit(j),0);
+  const byc={};js.forEach(j=>byc[j.customerId]=(byc[j.customerId]||0)+jobTotal(j));
+  return `<div class="card noprint"><div class="row"><div>من<input type="date" value="${from}" onchange="rf=this.value;render()"></div><div>إلى<input type="date" value="${to}" onchange="rt=this.value;render()"></div></div><button onclick="print()">طباعة</button></div>
+  <div class="k"><div><b>${money(sales)}</b>مبيعات (طلبات)</div><div><b>${money(rev)}</b>تحصيل فعلي</div><div><b>${money(prof)}</b>ربح الطلبات</div><div><b>${money(exp)}</b>مصروفات</div><div><b class="${rev-exp<0?'neg':'pos'}">${money(rev-exp)}</b>صافي النقدية</div></div>
+  <div class="card"><h3>أفضل العملاء</h3>${Object.entries(byc).sort((a,b)=>b[1]-a[1]).slice(0,10).map(([id,v])=>`<div>${esc(custName(id))}: <b>${money(v)}</b></div>`).join('')}</div>
+  <div class="card"><h3>العملاء المدينون</h3>${store.customers.filter(c=>custBal(c)>0).map(c=>`<div>${esc(c.name)} ${esc(c.phone||'')}: <b class="neg">${money(custBal(c))}</b></div>`).join('')||'<p class="sm">لا يوجد</p>'}</div>`},
+users(){return `<button class="p" onclick="userForm()">+ موظف</button>`+store.users.map(u=>`<div class="card"><b>${esc(u.name)}</b> <span class="tag">${ROLES[u.role]}</span> <span class="sm">${esc(u.username||'')}</span>
+  ${u.id!=me.id?`<button class="s d" onclick="delUser('${u.id}')">حذف</button>`:''}</div>`).join('')},
+backup(){return `<div class="card"><button class="p" onclick="doBackup()">تنزيل نسخة احتياطية (JSON)</button><p class="sm">اعمل نسخة آخر كل يوم.</p></div>`}
+};
+let jobSearch='';
+function jobRow(j){return `<div class="card" onclick="jobView('${j.id}')"><b>#${j.no}</b> ${esc(custName(j.customerId))} ${badge(j.status)}<div>${esc(j.title)}</div><div class="sm">تسليم: ${j.due||'—'} · الإجمالي ${money(jobTotal(j))} · متبقي <b class="${jobBal(j)>0?'neg':'pos'}">${money(jobBal(j))}</b></div></div>`}
+window.jobList=()=>{const q=(window.jobSearch||'').toLowerCase();return [...store.jobs].sort((a,b)=>b.no-a.no).filter(j=>!q||(`${j.no} ${custName(j.customerId)} ${j.title}`).toLowerCase().includes(q)).map(jobRow).join('')||'<p class="sm">لا توجد طلبات</p>'};
+/* ---------- نماذج ---------- */
+function modal(html){let m=$('#modal');if(!m){m=document.createElement('div');m.id='modal';m.style.cssText='position:fixed;inset:0;background:#0007;z-index:9;overflow:auto;padding:10px';document.body.appendChild(m)}
+  m.innerHTML=`<div class="card" style="max-width:560px;margin:20px auto">${html}<button onclick="closeM()">إغلاق</button></div>`}
+window.closeM=()=>{const m=$('#modal');if(m)m.remove()};
+const val=id=>$('#'+id).value;
+window.custForm=id=>{const c=store.customers.find(x=>x.id==id)||{};modal(`<h3>عميل</h3><input id="cn" placeholder="الاسم" value="${esc(c.name)}"><input id="cp" placeholder="الموبايل" value="${esc(c.phone)}"><input id="ca" placeholder="العنوان / ملاحظات" value="${esc(c.note)}"><button class="p" onclick="saveCust('${id||''}')">حفظ</button>`)};
+window.saveCust=async id=>{if(!val('cn').trim())return alert('الاسم مطلوب');await put('customers',{...(store.customers.find(x=>x.id==id)||{}),id:id||undefined,name:val('cn').trim(),phone:val('cp'),note:val('ca')});closeM()};
+const TYPES=['كروت شخصية','بنرات / فليكس','استيكرات','لافتات','بروشور / فلاير','تصميم','طباعة أوفست','دعاية وإعلان (حملة)','أخرى'];
+window.jobForm=id=>{const j=store.jobs.find(x=>x.id==id)||{date:today(),status:'new',qty:1};
+  modal(`<h3>${id?'تعديل طلب #'+j.no:'طلب جديد'}</h3>
+  <select id="jc"><option value="">— اختر العميل —</option>${store.customers.map(c=>`<option value="${c.id}" ${c.id==j.customerId?'selected':''}>${esc(c.name)}</option>`).join('')}</select>
+  <button class="s" onclick="custForm()">+ عميل جديد</button>
+  <select id="jt">${TYPES.map(t=>`<option ${t==j.type?'selected':''}>${t}</option>`).join('')}</select>
+  <input id="jn" placeholder="وصف الطلب (المقاس، الخامة، التفاصيل)" value="${esc(j.title)}">
+  <div class="row"><div>الكمية<input id="jq" type="number" value="${j.qty||1}"></div><div>سعر الوحدة<input id="ju" type="number" value="${j.unitPrice||''}" oninput="calcP()"></div><div>الإجمالي<input id="jp" type="number" value="${j.price||''}"></div></div>
+  <div class="row"><div>تكلفة خامات<input id="jm" type="number" value="${j.matCost||''}"></div><div>تكلفة عمالة<input id="jl2" type="number" value="${j.laborCost||''}"></div><div>تكلفة أخرى<input id="jo" type="number" value="${j.otherCost||''}"></div></div>
+  <div class="row"><div>موعد التسليم<input id="jd" type="date" value="${j.due||''}"></div><div>الحالة<select id="js">${Object.entries(STATUS).map(([k,v])=>`<option value="${k}" ${k==j.status?'selected':''}>${v}</option>`).join('')}</select></div></div>
+  ${id?'':'<div>عربون مدفوع<input id="jdep" type="number" placeholder="0"></div>'}
+  <button class="p" onclick="saveJob('${id||''}')">حفظ</button>`);
+  $('#jq').oninput=calcP};
+window.calcP=()=>{const q=num(val('jq')),u=num(val('ju'));if(u)$('#jp').value=q*u};
+window.saveJob=async id=>{if(!val('jc'))return alert('اختر العميل');if(!val('jn').trim())return alert('اكتب وصف الطلب');
+  const old=store.jobs.find(x=>x.id==id)||{};const no=old.no||(Math.max(0,...store.jobs.map(j=>num(j.no)))+1);
+  const o=await put('jobs',{...old,id:id||undefined,no,customerId:val('jc'),type:val('jt'),title:val('jn').trim(),qty:num(val('jq')),unitPrice:num(val('ju')),price:num(val('jp')),matCost:num(val('jm')),laborCost:num(val('jl2')),otherCost:num(val('jo')),due:val('jd'),status:val('js'),date:old.date||today(),by:old.by||me.name});
+  if(!id&&num(val('jdep'))>0)await put('payments',{jobId:o.id,amount:num(val('jdep')),date:today(),method:'عربون',by:me.name});
+  closeM()};
+window.jobView=id=>{const j=store.jobs.find(x=>x.id==id);const ps=store.payments.filter(p=>p.jobId==id);
+  modal(`<h3>طلب #${j.no} ${badge(j.status)}</h3><div><b>${esc(custName(j.customerId))}</b> · ${esc(j.type)}</div><div>${esc(j.title)}</div>
+  <div>الإجمالي ${money(jobTotal(j))} · مدفوع ${money(jobPaid(j))} · متبقي <b>${money(jobBal(j))}</b></div>
+  ${me.role=='owner'?`<div class="sm">التكلفة ${money(jobCost(j))} · الربح <b class="${jobProfit(j)<0?'neg':'pos'}">${money(jobProfit(j))}</b></div>`:''}
+  <select onchange="setStatus('${id}',this.value)">${Object.entries(STATUS).map(([k,v])=>`<option value="${k}" ${k==j.status?'selected':''}>${v}</option>`).join('')}</select>
+  ${ps.map(p=>`<div class="sm">${p.date}: ${money(p.amount)} ${esc(p.method||'')}</div>`).join('')}
+  ${can('payments')?`<div class="row"><input id="pa" type="number" placeholder="مبلغ دفعة"><select id="pm"><option>نقدي</option><option>إنستاباي</option><option>فودافون كاش</option><option>تحويل بنكي</option></select></div><button class="p" onclick="addPay('${id}')">تسجيل دفعة</button>`:''}
+  <button onclick="invoice('${id}')">فاتورة / طباعة</button><button onclick="jobForm('${id}')">تعديل</button>
+  ${me.role=='owner'?`<button class="d" onclick="delJob('${id}')">حذف الطلب</button>`:''}`)};
+window.setStatus=async(id,s)=>{const j=store.jobs.find(x=>x.id==id);await put('jobs',{...j,status:s});jobView(id)};
+window.addPay=async id=>{const a=num(val('pa'));if(a<=0)return alert('اكتب المبلغ');await put('payments',{jobId:id,amount:a,date:today(),method:val('pm'),by:me.name});jobView(id)};
+window.delJob=async id=>{if(!confirm('حذف الطلب ومدفوعاته؟'))return;for(const p of store.payments.filter(p=>p.jobId==id))await del('payments',p.id);await del('jobs',id);closeM()};
+window.invoice=id=>{const j=store.jobs.find(x=>x.id==id);const w=window.open('','_blank');
+  w.document.write(`<html dir="rtl" lang="ar"><meta charset="utf-8"><body style="font-family:Tahoma;max-width:600px;margin:auto;padding:20px"><h2>فاتورة #${j.no}</h2><p>التاريخ: ${j.date}<br>العميل: ${esc(custName(j.customerId))}</p><table border="1" cellpadding="6" style="border-collapse:collapse;width:100%"><tr><th>البيان</th><th>الكمية</th><th>السعر</th><th>الإجمالي</th></tr><tr><td>${esc(j.type)} - ${esc(j.title)}</td><td>${j.qty}</td><td>${money(j.unitPrice)}</td><td>${money(j.price)}</td></tr></table><p>المدفوع: ${money(jobPaid(j))}<br><b>المتبقي: ${money(jobBal(j))}</b></p><script>print()<\/script></body></html>`);w.document.close()};
+window.custStatement=id=>{const c=store.customers.find(x=>x.id==id);const js=store.jobs.filter(j=>j.customerId==id);
+  modal(`<h3>كشف حساب ${esc(c.name)}</h3><table><tr><th>#</th><th>الطلب</th><th>الإجمالي</th><th>متبقي</th></tr>${js.map(j=>`<tr><td>${j.no}</td><td>${esc(j.title)}</td><td>${money(j.price)}</td><td>${money(jobBal(j))}</td></tr>`).join('')}</table><b>المستحق: ${money(custBal(c))}</b>`)};
+window.stockForm=id=>{const s=store.stock.find(x=>x.id==id)||{};modal(`<h3>صنف مخزون</h3><input id="sn" placeholder="الاسم (ورق A4 / فينيل ...)" value="${esc(s.name)}"><input id="su" placeholder="الوحدة (رزمة، متر، لتر)" value="${esc(s.unit)}"><input id="sq" type="number" placeholder="الكمية" value="${s.qty||0}"><input id="sm" type="number" placeholder="حد أدنى للتنبيه" value="${s.min||0}"><button class="p" onclick="saveStock('${id||''}')">حفظ</button>`)};
+window.saveStock=async id=>{if(!val('sn').trim())return alert('الاسم مطلوب');await put('stock',{...(store.stock.find(x=>x.id==id)||{}),id:id||undefined,name:val('sn').trim(),unit:val('su'),qty:num(val('sq')),min:num(val('sm'))});closeM()};
+window.stockAdj=async(id,d)=>{const s=store.stock.find(x=>x.id==id);const a=num(prompt(d>0?'كمية التوريد':'كمية الصرف'));if(a<=0)return;await put('stock',{...s,qty:num(s.qty)+d*a})};
+window.expForm=()=>modal(`<h3>مصروف</h3><select id="ec">${['خامات وورق','أحبار','إيجار','مرتبات','كهرباء','صيانة','مواصلات','أخرى'].map(x=>`<option>${x}</option>`).join('')}</select><input id="ea" type="number" placeholder="المبلغ"><input id="en" placeholder="ملاحظة"><input id="ed" type="date" value="${today()}"><button class="p" onclick="saveExp()">حفظ</button>`);
+window.saveExp=async()=>{if(num(val('ea'))<=0)return alert('اكتب المبلغ');await put('expenses',{cat:val('ec'),amount:num(val('ea')),note:val('en'),date:val('ed'),by:me.name});closeM()};
+window.delExp=async id=>{if(confirm('حذف؟'))await del('expenses',id)};
+window.userForm=()=>modal(`<h3>موظف جديد</h3><input id="un" placeholder="الاسم"><input id="uu" placeholder="اسم المستخدم" autocapitalize="off"><input id="up" placeholder="كلمة السر"><select id="ur"><option value="designer">مصمم</option><option value="cashier">كاشير</option><option value="owner">مالك</option></select><button class="p" onclick="saveUser()">حفظ</button>`);
+window.saveUser=async()=>{if(!val('uu')||!val('up'))return alert('ناقص بيانات');if(val('up').length<6)return alert('كلمة السر 6 حروف على الأقل');
+  if(backend.name=='cloud'){try{await backend.addStaff(val('uu').trim(),val('up'),val('un'),val('ur'));closeM()}catch(e){alert('تعذر: '+(e.code||e.message))}return}
+  await put('users',{name:val('un')||val('uu'),username:val('uu'),password:val('up'),role:val('ur')});closeM()};
+window.delUser=async id=>{if(confirm('حذف؟'))await del('users',id)};
+window.doBackup=()=>{const b=new Blob([JSON.stringify(store)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='printco-backup-'+today()+'.json';a.click()};
+/* ---------- تشغيل ---------- */
+if('serviceWorker' in navigator&&location.protocol.startsWith('http'))navigator.serviceWorker.register('sw.js');
+if(FIREBASE_CONFIG&&!window.NOFB&&window.firebase){backend=Cloud}else backend=Local;
+backend.init();showLogin();autoLogin();
+</script></body></html>
