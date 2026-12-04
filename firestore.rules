@@ -21,7 +21,7 @@ service cloud.firestore {
     // عدّاد ذري: لا يُقبل إلا زيادة واحد صحيحة، فأي كتابة متزامنة قديمة تُرفض
     match /counters/{name} {
       allow read: if ok();
-      allow create: if ok() && request.resource.data.n == 1;
+      allow create: if ok() && request.resource.data.n is int && request.resource.data.n > 0;
       allow update: if ok() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['n'])
                     && request.resource.data.n == resource.data.n + 1;
       allow delete: if owner();
