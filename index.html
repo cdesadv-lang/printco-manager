@@ -37,7 +37,7 @@ const today=()=>new Date().toISOString().slice(0,10);
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,6);
 
 /* ---------- طبقة البيانات: محلي (تجريبي) أو Firestore ---------- */
-const COLS=['customers','jobs','payments','expenses','stock','users','meta'];
+const COLS=['customers','jobs','payments','expenses','stock','users','meta','jobcosts'];
 const store={}; COLS.forEach(c=>store[c]=[]);
 let backend, me=null, tab='dash', listeners=[];
 function emit(){render()}
@@ -55,8 +55,9 @@ const Cloud={
   name:'cloud',
   init(){firebase.initializeApp(FIREBASE_CONFIG);this.auth=firebase.auth();this.fs=firebase.firestore();
     this.fs.enablePersistence({synchronizeTabs:true}).catch(()=>{});},
-  watch(){if(this.on)return;this.on=1;const cols=me.role=='owner'?COLS:COLS.filter(c=>c!='expenses');
-    cols.forEach(c=>{this.fs.collection(c).onSnapshot(s=>{store[c]=s.docs.map(d=>({...d.data(),id:d.id}));emit()},e=>console.warn(c,e.code))})},
+  watch(){if(this.on)return;this.on=1;
+    const cols={owner:COLS,cashier:['customers','jobs','payments','stock','users','meta'],designer:['customers','jobs','users','meta']}[me.role]||['customers','jobs','meta'];
+    cols.forEach(c=>{this.fs.collection(c).onSnapshot(s=>{store[c]=s.docs.map(d=>({...d.data(),id:d.id}));emit();if(c=='jobs')afterJobs()},e=>console.warn(c,e.code))})},
   async put(c,o){const id=o.id||uid();const d={...o};delete d.id;
     this.fs.collection(c).doc(id).set(d).catch(e=>alert('تعذر الحفظ: '+e.code));
     const i=store[c].findIndex(x=>x.id==id);const n={...o,id};if(i<0)store[c].push(n);else store[c][i]=n;emit();return n},
@@ -73,12 +74,63 @@ const Cloud={
   logout(){this.on=0;this.auth.signOut()}
 };
 const put=(c,o)=>backend.put(c,o), del=(c,id)=>backend.del(c,id);
+const stripCost=j=>{const d={...j};delete d.matCost;delete d.laborCost;delete d.otherCost;return d};
+
+/* ---------- ترقيم الطلبات: عدّاد ذري على الخادم (لا يتكرر مع جهازين) ---------- */
+let noBusy=0,migBusy=0,migDone=0;
+async function nextNo(){
+  if(backend.name!='cloud')return Math.max(0,...store.jobs.map(j=>num(j.no)))+1;
+  const ref=backend.fs.collection('counters').doc('jobNo');
+  for(let i=0;i<5;i++){
+    try{
+      return await backend.fs.runTransaction(async t=>{
+        const d=await t.get(ref);
+        const cur=d.exists?(Number(d.data().n)||0):0;
+        const n=cur+1;
+        t.set(ref,{n},{merge:true});
+        return n;
+      });
+    }catch(e){
+      const c=e.code||'';
+      if(c=='aborted'||c=='failed-precondition'||c=='already-exists')continue;
+      console.warn('nextNo',c);return 0;
+    }
+  }
+  return 0;
+}
+async function assignMissingNos(){
+  if(backend.name!='cloud'||noBusy||!navigator.onLine)return;
+  const miss=store.jobs.filter(j=>!num(j.no));
+  if(!miss.length)return;
+  noBusy=1;
+  try{for(const j of miss){const n=await nextNo();if(!n)break;await put('jobs',{...stripCost(j),no:n})}}
+  catch(e){console.warn('assignNos',e.code||e.message)}
+  finally{noBusy=0}
+}
+/* نقل تكاليف الشغل القديمة من jobs إلى مجموعة jobcosts المحمية (مرة واحدة، للمالك) */
+async function migrateCosts(){
+  if(backend.name!='cloud'||me.role!='owner'||migBusy||migDone||!navigator.onLine)return;
+  const todo=store.jobs.filter(j=>j.matCost!==undefined||j.laborCost!==undefined||j.otherCost!==undefined);
+  if(!todo.length){migDone=1;return}
+  migBusy=1;
+  try{
+    for(const j of todo){
+      await backend.fs.collection('jobcosts').doc(j.id).set({matCost:num(j.matCost),laborCost:num(j.laborCost),otherCost:num(j.otherCost),migrated:Date.now()},{merge:true});
+      const d=stripCost(j);delete d.id;
+      await backend.fs.collection('jobs').doc(j.id).set(d);
+    }
+    migDone=1;
+  }catch(e){console.warn('migrate',e.code||e.message)}
+  finally{migBusy=0}
+}
+function afterJobs(){migrateCosts();assignMissingNos()}
 
 /* ---------- حسابات ---------- */
 const jobTotal=j=>num(j.price);
 const jobPaid=j=>store.payments.filter(p=>p.jobId==j.id).reduce((a,p)=>a+num(p.amount),0);
 const jobBal=j=>jobTotal(j)-jobPaid(j);
-const jobCost=j=>num(j.matCost)+num(j.laborCost)+num(j.otherCost);
+const costOf=id=>store.jobcosts.find(c=>c.id==id)||{};
+const jobCost=j=>{const c=costOf(j.id);return num(c.matCost)+num(c.laborCost)+num(c.otherCost)};
 const jobProfit=j=>jobTotal(j)-jobCost(j);
 const custBal=c=>store.jobs.filter(j=>j.customerId==c.id).reduce((a,j)=>a+jobBal(j),0);
 const can=a=>({owner:1,cashier:a!='reports'&&a!='users'&&a!='expenses'?1:0,designer:['jobs','customers','dash'].includes(a)?1:0}[me.role]);
@@ -109,11 +161,12 @@ const views={
 dash(){
   const t=today(),pay=store.payments.filter(p=>p.date==t).reduce((a,p)=>a+num(p.amount),0);
   const exp=store.expenses.filter(e=>e.date==t).reduce((a,e)=>a+num(e.amount),0);
+  const dzn=me.role=='designer';
   const open=store.jobs.filter(j=>j.status!='done');
   const late=open.filter(j=>j.due&&j.due<t);
   const owed=store.jobs.reduce((a,j)=>a+Math.max(0,jobBal(j)),0);
   const low=store.stock.filter(s=>num(s.qty)<=num(s.min));
-  return `<div class="k"><div><b>${money(pay)}</b>تحصيل اليوم</div>${me.role=='owner'?`<div><b>${money(exp)}</b>مصروف اليوم</div>`:''}<div><b>${open.length}</b>طلبات مفتوحة</div><div><b class="${late.length?'neg':''}">${late.length}</b>متأخرة</div><div><b>${money(owed)}</b>مستحق عند العملاء</div></div>
+  return `<div class="k">${dzn?'':`<div><b>${money(pay)}</b>تحصيل اليوم</div>${me.role=='owner'?`<div><b>${money(exp)}</b>مصروف اليوم</div>`:''}`}<div><b>${open.length}</b>طلبات مفتوحة</div><div><b class="${late.length?'neg':''}">${late.length}</b>متأخرة</div>${dzn?'':`<div><b>${money(owed)}</b>مستحق عند العملاء</div>`}</div>
   <div class="card"><h3>طلبات مفتوحة</h3>${open.sort((a,b)=>(a.due||'9').localeCompare(b.due||'9')).map(j=>jobRow(j)).join('')||'<p class="sm">لا يوجد</p>'}</div>
   ${low.length?`<div class="card"><h3>مخزون منخفض</h3>${low.map(s=>`<div>${esc(s.name)}: <b class="neg">${s.qty}</b> ${esc(s.unit||'')}</div>`).join('')}</div>`:''}`;
 },
@@ -121,8 +174,8 @@ jobs(){return `<button class="p" onclick="jobForm()">+ طلب جديد</button>
   <input placeholder="بحث (رقم / عميل / وصف)" oninput="jobSearch=this.value;document.getElementById('jl').innerHTML=jobList()" value="${esc(window.jobSearch||'')}">
   <div id="jl">${jobList()}</div>`},
 customers(){return `<button class="p" onclick="custForm()">+ عميل جديد</button>`+store.customers.map(c=>`<div class="card"><b>${esc(c.name)}</b> <span class="sm">${esc(c.phone||'')}</span>
-  <div>المستحق: <b class="${custBal(c)>0?'neg':''}">${money(custBal(c))}</b> · طلبات: ${store.jobs.filter(j=>j.customerId==c.id).length}</div>
-  <button class="s" onclick="custForm('${c.id}')">تعديل</button> <button class="s" onclick="custStatement('${c.id}')">كشف حساب</button></div>`).join('')},
+  ${me.role=='designer'?`<div class="sm">طلبات: ${store.jobs.filter(j=>j.customerId==c.id).length}</div>`:`<div>المستحق: <b class="${custBal(c)>0?'neg':''}">${money(custBal(c))}</b> · طلبات: ${store.jobs.filter(j=>j.customerId==c.id).length}</div>`}
+  <button class="s" onclick="custForm('${c.id}')">تعديل</button>${me.role=='designer'?'':` <button class="s" onclick="custStatement('${c.id}')">كشف حساب</button>`}</div>`).join('')},
 payments(){
   const ps=[...store.payments].sort((a,b)=>(b.date||'').localeCompare(a.date||''));
   return `<div class="card"><table><tr><th>التاريخ</th><th>الطلب</th><th>المبلغ</th><th>الطريقة</th></tr>${ps.map(p=>{const j=store.jobs.find(j=>j.id==p.jobId)||{};return `<tr><td>${p.date}</td><td>#${j.no||'?'} ${esc(custName(j.customerId))}</td><td>${money(p.amount)}</td><td>${esc(p.method||'')}</td></tr>`}).join('')}</table></div>`},
@@ -139,7 +192,7 @@ reports(){
   const sales=js.reduce((a,j)=>a+jobTotal(j),0),prof=js.reduce((a,j)=>a+jobProfit(j),0);
   const byc={};js.forEach(j=>byc[j.customerId]=(byc[j.customerId]||0)+jobTotal(j));
   return `<div class="card noprint"><div class="row"><div>من<input type="date" value="${from}" onchange="rf=this.value;render()"></div><div>إلى<input type="date" value="${to}" onchange="rt=this.value;render()"></div></div><button onclick="print()">طباعة</button></div>
-  <div class="k"><div><b>${money(sales)}</b>مبيعات (طلبات)</div><div><b>${money(rev)}</b>تحصيل فعلي</div><div><b>${money(prof)}</b>ربح الطلبات</div><div><b>${money(exp)}</b>مصروفات</div><div><b class="${rev-exp<0?'neg':'pos'}">${money(rev-exp)}</b>صافي النقدية</div></div>
+  <div class="k"><div><b>${money(sales)}</b>مبيعات (طلبات)</div><div><b>${money(rev)}</b>تحصيل فعلي</div>${me.role=='owner'?`<div><b>${money(prof)}</b>ربح الطلبات</div><div><b>${money(exp)}</b>مصروفات</div><div><b class="${rev-exp<0?'neg':'pos'}">${money(rev-exp)}</b>صافي النقدية</div>`:''}</div>
   <div class="card"><h3>أفضل العملاء</h3>${Object.entries(byc).sort((a,b)=>b[1]-a[1]).slice(0,10).map(([id,v])=>`<div>${esc(custName(id))}: <b>${money(v)}</b></div>`).join('')}</div>
   <div class="card"><h3>العملاء المدينون</h3>${store.customers.filter(c=>custBal(c)>0).map(c=>`<div>${esc(c.name)} ${esc(c.phone||'')}: <b class="neg">${money(custBal(c))}</b></div>`).join('')||'<p class="sm">لا يوجد</p>'}</div>`},
 users(){return `<button class="p" onclick="userForm()">+ موظف</button>`+store.users.map(u=>`<div class="card"><b>${esc(u.name)}</b> <span class="tag">${ROLES[u.role]}</span> <span class="sm">${esc(u.username||'')}</span>
@@ -156,7 +209,7 @@ settings(){const st=SET();return `<div class="card"><h3>بيانات الشرك�
 backup(){return `<div class="card"><button class="p" onclick="doBackup()">تنزيل نسخة احتياطية (JSON)</button><p class="sm">اعمل نسخة آخر كل يوم.</p></div>`}
 };
 let jobSearch='';
-function jobRow(j){return `<div class="card" onclick="jobView('${j.id}')"><b>#${j.no}</b> ${esc(custName(j.customerId))} ${badge(j.status)}<div>${esc(j.title)}</div><div class="sm">تسليم: ${j.due||'—'} · الإجمالي ${money(jobTotal(j))} · متبقي <b class="${jobBal(j)>0?'neg':'pos'}">${money(jobBal(j))}</b></div></div>`}
+function jobRow(j){return `<div class="card" onclick="jobView('${j.id}')"><b>#${num(j.no)||'—'}</b> ${esc(custName(j.customerId))} ${badge(j.status)}<div>${esc(j.title)}</div><div class="sm">تسليم: ${j.due||'—'}${me.role=='designer'?'':` · الإجمالي ${money(jobTotal(j))} · متبقي <b class="${jobBal(j)>0?'neg':'pos'}">${money(jobBal(j))}</b>`}</div></div>`}
 window.jobList=()=>{const q=(window.jobSearch||'').toLowerCase();return [...store.jobs].sort((a,b)=>b.no-a.no).filter(j=>!q||(`${j.no} ${custName(j.customerId)} ${j.title}`).toLowerCase().includes(q)).map(jobRow).join('')||'<p class="sm">لا توجد طلبات</p>'};
 /* ---------- نماذج ---------- */
 function modal(html){let m=$('#modal');if(!m){m=document.createElement('div');m.id='modal';m.style.cssText='position:fixed;inset:0;background:#0007;z-index:9;overflow:auto;padding:10px';document.body.appendChild(m)}
@@ -166,27 +219,29 @@ const val=id=>$('#'+id).value;
 window.custForm=id=>{const c=store.customers.find(x=>x.id==id)||{};modal(`<h3>عميل</h3><input id="cn" placeholder="الاسم" value="${esc(c.name)}"><input id="cp" placeholder="الموبايل" value="${esc(c.phone)}"><input id="ca" placeholder="العنوان / ملاحظات" value="${esc(c.note)}"><button class="p" onclick="saveCust('${id||''}')">حفظ</button>`)};
 window.saveCust=async id=>{if(!val('cn').trim())return alert('الاسم مطلوب');await put('customers',{...(store.customers.find(x=>x.id==id)||{}),id:id||undefined,name:val('cn').trim(),phone:val('cp'),note:val('ca')});closeM()};
 const TYPES=['كروت شخصية','بنرات / فليكس','استيكرات','لافتات','بروشور / فلاير','تصميم','طباعة أوفست','دعاية وإعلان (حملة)','أخرى'];
-window.jobForm=id=>{const j=store.jobs.find(x=>x.id==id)||{date:today(),status:'new',qty:1};
+window.jobForm=id=>{const j=store.jobs.find(x=>x.id==id)||{date:today(),status:'new',qty:1};const ow=me.role=='owner';const cst=ow?costOf(j.id):{};
   modal(`<h3>${id?'تعديل طلب #'+j.no:'طلب جديد'}</h3>
   <select id="jc"><option value="">— اختر العميل —</option>${store.customers.map(c=>`<option value="${c.id}" ${c.id==j.customerId?'selected':''}>${esc(c.name)}</option>`).join('')}</select>
   <button class="s" onclick="custForm()">+ عميل جديد</button>
   <select id="jt">${TYPES.map(t=>`<option ${t==j.type?'selected':''}>${t}</option>`).join('')}</select>
   <input id="jn" placeholder="وصف الطلب (المقاس، الخامة، التفاصيل)" value="${esc(j.title)}">
   <div class="row"><div>الكمية<input id="jq" type="number" value="${j.qty||1}"></div><div>سعر الوحدة<input id="ju" type="number" value="${j.unitPrice||''}" oninput="calcP()"></div><div>الإجمالي<input id="jp" type="number" value="${j.price||''}"></div></div>
-  <div class="row"><div>تكلفة خامات<input id="jm" type="number" value="${j.matCost||''}"></div><div>تكلفة عمالة<input id="jl2" type="number" value="${j.laborCost||''}"></div><div>تكلفة أخرى<input id="jo" type="number" value="${j.otherCost||''}"></div></div>
+  ${ow?`<div class="row"><div>تكلفة خامات<input id="jm" type="number" value="${cst.matCost||''}"></div><div>تكلفة عمالة<input id="jl2" type="number" value="${cst.laborCost||''}"></div><div>تكلفة أخرى<input id="jo" type="number" value="${cst.otherCost||''}"></div></div>`:''}
   <div class="row"><div>موعد التسليم<input id="jd" type="date" value="${j.due||''}"></div><div>الحالة<select id="js">${Object.entries(STATUS).map(([k,v])=>`<option value="${k}" ${k==j.status?'selected':''}>${v}</option>`).join('')}</select></div></div>
   ${id?'':'<div>عربون مدفوع<input id="jdep" type="number" placeholder="0"></div>'}
   <button class="p" onclick="saveJob('${id||''}')">حفظ</button>`);
   $('#jq').oninput=calcP};
 window.calcP=()=>{const q=num(val('jq')),u=num(val('ju'));if(u)$('#jp').value=q*u};
 window.saveJob=async id=>{if(!val('jc'))return alert('اختر العميل');if(!val('jn').trim())return alert('اكتب وصف الطلب');
-  const old=store.jobs.find(x=>x.id==id)||{};const no=old.no||(Math.max(0,...store.jobs.map(j=>num(j.no)))+1);
-  const o=await put('jobs',{...old,id:id||undefined,no,customerId:val('jc'),type:val('jt'),title:val('jn').trim(),qty:num(val('jq')),unitPrice:num(val('ju')),price:num(val('jp')),matCost:num(val('jm')),laborCost:num(val('jl2')),otherCost:num(val('jo')),due:val('jd'),status:val('js'),date:old.date||today(),by:old.by||me.name});
+  const old=store.jobs.find(x=>x.id==id)||{};
+  let no=num(old.no);if(!no&&!id)no=await nextNo();
+  const o=await put('jobs',{...stripCost(old),id:id||undefined,no,customerId:val('jc'),type:val('jt'),title:val('jn').trim(),qty:num(val('jq')),unitPrice:num(val('ju')),price:num(val('jp')),due:val('jd'),status:val('js'),date:old.date||today(),by:old.by||me.name});
+  if(me.role=='owner'&&$('#jm'))await put('jobcosts',{id:o.id,matCost:num(val('jm')),laborCost:num(val('jl2')),otherCost:num(val('jo')),updatedAt:Date.now()});
   if(!id&&num(val('jdep'))>0)await put('payments',{jobId:o.id,amount:num(val('jdep')),date:today(),method:'عربون',by:me.name});
-  closeM()};
+  closeM();if(!no)assignMissingNos()};
 window.jobView=id=>{const j=store.jobs.find(x=>x.id==id);const ps=store.payments.filter(p=>p.jobId==id);
   modal(`<h3>طلب #${j.no} ${badge(j.status)}</h3><div><b>${esc(custName(j.customerId))}</b> · ${esc(j.type)}</div><div>${esc(j.title)}</div>
-  <div>الإجمالي ${money(jobTotal(j))} · مدفوع ${money(jobPaid(j))} · متبقي <b>${money(jobBal(j))}</b></div>
+  ${me.role=='designer'?`<div class="sm">موعد التسليم: ${j.due||'—'}</div>`:`<div>الإجمالي ${money(jobTotal(j))} · مدفوع ${money(jobPaid(j))} · متبقي <b>${money(jobBal(j))}</b></div>`}
   ${me.role=='owner'?`<div class="sm">التكلفة ${money(jobCost(j))} · الربح <b class="${jobProfit(j)<0?'neg':'pos'}">${money(jobProfit(j))}</b></div>`:''}
   <select onchange="setStatus('${id}',this.value)">${Object.entries(STATUS).map(([k,v])=>`<option value="${k}" ${k==j.status?'selected':''}>${v}</option>`).join('')}</select>
   ${ps.map(p=>`<div class="sm">${p.date}: ${money(p.amount)} ${esc(p.method||'')}</div>`).join('')}
@@ -195,7 +250,7 @@ window.jobView=id=>{const j=store.jobs.find(x=>x.id==id);const ps=store.payments
   ${me.role=='owner'?`<button class="d" onclick="delJob('${id}')">حذف الطلب</button>`:''}`)};
 window.setStatus=async(id,s)=>{const j=store.jobs.find(x=>x.id==id);await put('jobs',{...j,status:s});jobView(id)};
 window.addPay=async id=>{const a=num(val('pa'));if(a<=0)return alert('اكتب المبلغ');await put('payments',{jobId:id,amount:a,date:today(),method:val('pm'),by:me.name});jobView(id)};
-window.delJob=async id=>{if(!confirm('حذف الطلب ومدفوعاته؟'))return;for(const p of store.payments.filter(p=>p.jobId==id))await del('payments',p.id);await del('jobs',id);closeM()};
+window.delJob=async id=>{if(!confirm('حذف الطلب ومدفوعاته؟'))return;for(const p of store.payments.filter(p=>p.jobId==id))await del('payments',p.id);if(me.role=='owner')await del('jobcosts',id);await del('jobs',id);closeM()};
 
 /* ---------- إعدادات الفاتورة ---------- */
 const SET=()=>({name:'اسم الشركة',tagline:'طباعة · دعاية · إعلان',phone:'',address:'',email:'',taxNo:'',note:'',thanks:'شكراً لتعاملكم معنا',logo:'',...(store.meta.find(m=>m.id=='settings')||{})});
@@ -204,7 +259,7 @@ window.clearLogo=async()=>{await put('meta',{...SET(),id:'settings',logo:''})};
 window.pickLogo=inp=>{const f=inp.files[0];if(!f)return;const r=new FileReader();r.onload=()=>{const im=new Image();im.onload=async()=>{const k=Math.min(1,320/Math.max(im.width,im.height));const c=document.createElement('canvas');c.width=Math.round(im.width*k);c.height=Math.round(im.height*k);c.getContext('2d').drawImage(im,0,0,c.width,c.height);await put('meta',{...SET(),id:'settings',logo:c.toDataURL('image/png')})};im.src=r.result};r.readAsDataURL(f)};
 const fmtD=d=>{if(!d)return '';const [y,m,dd]=d.split('-');return dd+'/'+m+'/'+y};
 window.invoiceHTML=j=>{const st=SET(),c=store.customers.find(x=>x.id==j.customerId)||{};const ps=store.payments.filter(p=>p.jobId==j.id).sort((a,b)=>(a.date||'').localeCompare(b.date||''));
-  const no='INV-'+String(j.no).padStart(5,'0');const stl={new:'جديد',design:'تصميم',print:'طباعة',finish:'تشطيب',ready:'جاهز',done:'تم التسليم'};
+  const no=num(j.no)?'INV-'+String(j.no).padStart(5,'0'):'بدون رقم';const stl={new:'جديد',design:'تصميم',print:'طباعة',finish:'تشطيب',ready:'جاهز',done:'تم التسليم'};
   const unit=num(j.unitPrice)||(num(j.qty)?num(j.price)/num(j.qty):num(j.price));const bal=jobBal(j);
   return `<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="utf-8"><title>${no}</title><style>
   @page{size:A4;margin:12mm}*{box-sizing:border-box}body{font-family:Tahoma,Arial,sans-serif;color:#111;margin:0;font-size:13px;-webkit-print-color-adjust:exact;print-color-adjust:exact}
@@ -222,7 +277,7 @@ window.invoiceHTML=j=>{const st=SET(),c=store.customers.find(x=>x.id==j.customer
   </style></head><body><div class="pb"><button onclick="print()">طباعة / حفظ PDF</button></div><div class="pg"><div class="bar"></div>
   <div class="hd"><div class="co">${st.logo?`<img src="${st.logo}">`:''}<div><h1>${esc(st.name)}</h1><div>${esc(st.tagline)}</div><div>${[st.phone&&'☎ '+esc(st.phone),st.address&&esc(st.address),st.email&&esc(st.email),st.taxNo&&'س.ت/ض: '+esc(st.taxNo)].filter(Boolean).join(' · ')}</div></div></div>
   <div class="ti"><h2>فاتورة</h2><div>رقم: <b>${no}</b><br>التاريخ: ${fmtD(j.date)}${j.due?'<br>موعد التسليم: '+fmtD(j.due):''}</div></div></div>
-  <div class="meta"><div class="box"><b>العميل</b>${esc(c.name||'')}<br>${esc(c.phone||'')}<br>${esc(c.note||'')}</div><div class="box"><b>حالة الطلب</b>${stl[j.status]||''}<br>طلب رقم ${j.no}</div></div>
+  <div class="meta"><div class="box"><b>العميل</b>${esc(c.name||'')}<br>${esc(c.phone||'')}<br>${esc(c.note||'')}</div><div class="box"><b>حالة الطلب</b>${stl[j.status]||''}<br>طلب رقم ${num(j.no)||'—'}</div></div>
   <table><tr><th style="width:5%">#</th><th>البيان</th><th style="width:10%">الكمية</th><th style="width:15%">سعر الوحدة</th><th style="width:16%">الإجمالي</th></tr>
   <tr><td>1</td><td><b>${esc(j.type)}</b><br>${esc(j.title)}</td><td class="num">${num(j.qty)}</td><td class="num">${money(unit)}</td><td class="num">${money(j.price)}</td></tr></table>
   <div class="tot"><div><span>إجمالي الفاتورة</span><span>${money(j.price)}</span></div><div class="paid"><span>المدفوع</span><span>${money(jobPaid(j))}</span></div><div class="g ${bal>0?'due':'paid'}"><span>${bal>0?'المتبقي':'الحساب مسدد'}</span><span>${money(Math.max(0,bal))}</span></div></div>
