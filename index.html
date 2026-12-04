@@ -85,7 +85,7 @@ async function nextNo(){
     try{
       return await backend.fs.runTransaction(async t=>{
         const d=await t.get(ref);
-        const cur=d.exists?(Number(d.data().n)||0):0;
+        const cur=d.exists?(Number(d.data().n)||0):Math.max(0,...store.jobs.map(j=>num(j.no)));
         const n=cur+1;
         t.set(ref,{n},{merge:true});
         return n;
