@@ -1,0 +1,44 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{db}/documents {
+    function ok() { return request.auth != null && exists(/databases/$(db)/documents/users/$(request.auth.uid)); }
+    function role() { return get(/databases/$(db)/documents/users/$(request.auth.uid)).data.role; }
+    function owner() { return ok() && role() == 'owner'; }
+    function noCost() { return !request.resource.data.keys().hasAny(['matCost','laborCost','otherCost']); }
+
+    match /users/{id} {
+      allow read: if request.auth != null && (request.auth.uid == id || ok());
+      allow create: if owner() || (request.auth.uid == id && request.resource.data.role == 'owner' && !exists(/databases/$(db)/documents/meta/owner));
+      allow update, delete: if owner();
+    }
+
+    match /meta/{id} {
+      allow read: if ok();
+      allow create: if request.auth != null && id == 'owner' && request.resource.data.uid == request.auth.uid;
+      allow update: if owner() && id == 'settings';
+    }
+
+    // عدّاد ذري: لا يُقبل إلا زيادة واحد صحيحة، فأي كتابة متزامنة قديمة تُرفض
+    match /counters/{name} {
+      allow read: if ok();
+      allow create: if ok() && request.resource.data.n == 1;
+      allow update: if ok() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['n'])
+                    && request.resource.data.n == resource.data.n + 1;
+      allow delete: if owner();
+    }
+
+    match /expenses/{id} { allow read, write: if owner(); }
+    // تكاليف الشغل (خامات/عمالة/أخرى) للمالك فقط — لا قراءة ولا كتابة لغيره
+    match /jobcosts/{id} { allow read, write: if owner(); }
+
+    match /customers/{id} { allow read, write: if ok(); }
+    match /jobs/{id} {
+      allow read: if ok();
+      allow create: if ok() && noCost();
+      allow update: if ok() && noCost();
+      allow delete: if ok() && role() != 'designer';
+    }
+    match /stock/{id} { allow read, write: if ok() && role() != 'designer'; }
+    match /payments/{id} { allow read, write: if ok() && role() != 'designer'; }
+  }
+}
