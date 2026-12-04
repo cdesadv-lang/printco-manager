@@ -246,7 +246,7 @@ window.jobView=id=>{const j=store.jobs.find(x=>x.id==id);const ps=store.payments
   <select onchange="setStatus('${id}',this.value)">${Object.entries(STATUS).map(([k,v])=>`<option value="${k}" ${k==j.status?'selected':''}>${v}</option>`).join('')}</select>
   ${ps.map(p=>`<div class="sm">${p.date}: ${money(p.amount)} ${esc(p.method||'')}</div>`).join('')}
   ${can('payments')?`<div class="row"><input id="pa" type="number" placeholder="مبلغ دفعة"><select id="pm"><option>نقدي</option><option>إنستاباي</option><option>فودافون كاش</option><option>تحويل بنكي</option></select></div><button class="p" onclick="addPay('${id}')">تسجيل دفعة</button>`:''}
-  <button onclick="invoice('${id}')">فاتورة / طباعة</button><button onclick="jobForm('${id}')">تعديل</button>
+  ${me.role=='designer'?'':`<button onclick="invoice('${id}')">فاتورة / طباعة</button>`}<button onclick="jobForm('${id}')">تعديل</button>
   ${me.role=='owner'?`<button class="d" onclick="delJob('${id}')">حذف الطلب</button>`:''}`)};
 window.setStatus=async(id,s)=>{const j=store.jobs.find(x=>x.id==id);await put('jobs',{...j,status:s});jobView(id)};
 window.addPay=async id=>{const a=num(val('pa'));if(a<=0)return alert('اكتب المبلغ');await put('payments',{jobId:id,amount:a,date:today(),method:val('pm'),by:me.name});jobView(id)};
